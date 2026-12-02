@@ -3,19 +3,22 @@
 //  1) webServer 路由：/faxin-gw/*  法信官网反向网关（面板内完成一次登录，
 //     会话 Cookie 被本机吸收，供所有检索工具复用）
 //  2) webServer 路由：/faxin/api/* 状态 / Cookie 导入 / 结构化快速检索
-//  3) tapIndex 注入 /faxin/panel.js：左下角浮标 + 登录/检索面板
+//  3) webserver/index-inject 注入 /faxin/panel.js：左下角浮标 + 登录/检索面板
+//     （DSH 0.2+ 的 Desktop 窗口不再经过 renderIndex，tapIndex 注入到不了渲染进程，
+//      必须改用结构化注入行）
 //  4) ctx.plugin(mcp-client, …)：把 faxin_* 检索工具挂到 agent 工具集
-//     （公共名 mcp__faxin__search_law 等）
+//     （公共名 mcp__faxin__search_law 等）；包由 DSH 安装提供，解析失败时只告警
 import fs from "node:fs";
-import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import * as mcpClient from "@deepseek-ai/dsh-mcp-client";
 import { CookieJar } from "./lib/cookie-jar.mjs";
 import { FaxinApi } from "./lib/api.mjs";
 import { createGatewayHandler } from "./lib/gateway.mjs";
 import {
   GATEWAY_PREFIX,
   API_PREFIX,
+  MCP_SERVER_NAME,
   PANEL_PATH,
   PLUGIN_NAME,
   PLUGIN_VERSION,
@@ -218,12 +221,27 @@ export function apply(ctx) {
     }),
   );
 
+  // DSH 0.2+：Desktop 的应用窗口由主进程直接送出 dsh-web-frontend 的 index.html，
+  // renderIndex（含 tapIndex）不参与；窗口启动时再经 IPC 取结构化注入行。
+  //
+  // 两种形态的取址方式不同，但都能用「根相对路径」：
+  //  - Web：页面就是 webServer 的 index.html，/faxin/panel.js 同源可达；
+  //  - Desktop：页面在 dsh-app://app，主进程把静态资源之外的路径 forwardWebRequest
+  //    给 Host webServer，所以 /faxin/panel.js 同样由本插件的路由响应（同源、无 CORS、
+  //    不会撞混合内容拦截）。
+  //
+  // 这里用 kind:"script" 内联一段引导脚本，而不是 kind:"script-src"：
+  // 后者会被启动流程 await，脚本 404 就直接把整个窗口推进致命启动失败页；
+  // 引导脚本不阻塞启动，面板加载失败时只是少一个浮标。
+  const panelBootstrap =
+    `(function(){try{` +
+    `if(window.__faxinPanelLoaded||window.__faxinPanelBooted)return;window.__faxinPanelBooted=1;` +
+    `var s=document.createElement("script");s.src=${JSON.stringify(PANEL_PATH)};s.async=true;` +
+    `s.onerror=function(){};document.body.appendChild(s);` +
+    `}catch(e){}})();`;
   disposers.push(
-    ctx.webServer.tapIndex((html) => {
-      if (html.includes(PANEL_PATH)) return html;
-      const tag = `<script defer src="${PANEL_PATH}"></script>`;
-      if (html.includes("</body>")) return html.replace("</body>", tag + "</body>");
-      return html + tag;
+    ctx.on("webserver/index-inject", (table) => {
+      table.push({ kind: "script", placement: "body", text: panelBootstrap });
     }),
   );
 
@@ -237,14 +255,58 @@ export function apply(ctx) {
     }
   }, `${PLUGIN_NAME}.dispose`);
 
-  // —— 4) MCP 工具桥（放最后，不阻塞启动；@deepseek-ai/dsh-mcp-client 由宿主提供） ——
+  // —— 4) MCP 工具桥（放最后，不阻塞启动；@deepseek-ai/dsh-mcp-client 由 DSH 安装提供） ——
+  // 用动态 import 而不是顶层静态 import：包不可解析时整条插件不再直接崩掉，
+  // 面板与网关仍然可用，只在日志里说明工具桥缺失。
+  // apply 保持同步：Cordis 会把 prototype-bearing 的普通函数的返回值当构造器结果，
+  // 因此异步挂载单独走，不阻塞插件激活。
+  mountMcpTools(ctx).catch((err) => {
+    ctx.logger?.warn?.(`[${PLUGIN_NAME}] MCP 工具桥挂载失败：${errText(err)}`);
+  });
+}
+
+async function mountMcpTools(ctx) {
+  let mcpClient;
+  try {
+    mcpClient = await import("@deepseek-ai/dsh-mcp-client");
+  } catch (first) {
+    // 兜底：profile 若把本插件作为 link 装在工作区目录里，Node 的包解析不经过
+    // DSH 的 installation scope 路由，裸包名可能找不到。此时按运行中的
+    // DSH 安装目录直接取同一份 mcp-client（主进程是 Electron，resourcesPath 可用）。
+    const fallback = await importFromInstallation();
+    if (fallback === undefined) {
+      ctx.logger?.warn?.(
+        `[${PLUGIN_NAME}] 未能加载 @deepseek-ai/dsh-mcp-client，faxin_* 检索工具未挂载：${errText(first)}`,
+      );
+      return;
+    }
+    mcpClient = fallback;
+  }
   ctx.plugin(mcpClient, {
     transport: "stdio",
-    serverName: "faxin",
+    serverName: MCP_SERVER_NAME,
     command: process.execPath,
     args: [serverEntry],
     env: childEnv(process.env),
     toolCallTimeoutMs: 120000,
     failOnStartupError: false,
   });
+}
+
+async function importFromInstallation() {
+  const resourcesPath = process.resourcesPath;
+  if (typeof resourcesPath !== "string" || resourcesPath === "") return undefined;
+  const entry = [
+    path.join(resourcesPath, "app.asar", "dsh", "node_modules", "@deepseek-ai", "dsh-mcp-client", "lib", "index.js"),
+    path.join(resourcesPath, "app", "dsh", "node_modules", "@deepseek-ai", "dsh-mcp-client", "lib", "index.js"),
+  ];
+  for (const file of entry) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      return await import(pathToFileURL(file).href);
+    } catch {
+      /* try next candidate */
+    }
+  }
+  return undefined;
 }

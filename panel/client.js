@@ -1,10 +1,16 @@
-// dsh-faxin-search 面板（浏览器端）。由插件 tapIndex 注入 <script src="/faxin/panel.js">。
+// dsh-faxin-search 面板（浏览器端）。由插件通过 webserver/index-inject 注入
+// <script src="/faxin/panel.js">（Web 走 renderIndex，Desktop 走 IPC 注入行）。
 // 功能：法信会话登录引导（嵌入网关 iframe + Cookie 导入兜底）、会话状态、
 // 快速结构化检索演示。不依赖任何框架。
 (function () {
   if (window.__faxinPanelLoaded) return;
   window.__faxinPanelLoaded = true;
 
+  // 根相对路径在两种宿主下都成立，因此这里保持根相对、不要拼 origin：
+  //  - Web：页面就是 webServer 的 index.html，/faxin/api 同源直达；
+  //  - Desktop：页面在 dsh-app://app，根相对路径解析成 dsh-app://app/faxin/api，
+  //    由主进程协议处理器 forwardWebRequest 转发给 Host webServer。
+  //    （dsh-app 不是特例协议，new URL(...).origin 会返回 "null"，不能拿它拼地址。）
   var API = "/faxin/api";
   var GW = "/faxin-gw";
   var LS = "faxin-panel-open";

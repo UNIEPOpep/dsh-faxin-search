@@ -13,15 +13,22 @@
   - `faxin_search_lib` 专题库：国家条约/港澳法律/法学期刊/法律释义/立法资料/司法文件
   - `faxin_search_outline` / `faxin_get_outline` 法信大纲概念
   - `faxin_import_cookies` 手动导入会话
-- **GUI 面板**：左下角“法”浮标——内嵌登录、会话状态、快速检索演示。
+- **GUI 面板**：左下角“法”浮标——内嵌登录、会话状态、快速检索演示。面板经
+  `webserver/index-inject` 注入，Web 与桌面窗口都生效。
 
-## 安装（DSH 客户端插件）
-```bash
-# 方式 A：CLI
-dsh plugin --profile desktop add link:<本插件目录绝对路径>
-# 方式 B：手动放入 profile（见 docs/使用说明.md），随后在 profile package.json 的
-# dependencies 与 dsh.profile.bundles 中登记本插件名，并重启 DSH Desktop。
-```
+## 安装（DSH Desktop 0.2.2+）
+
+要求 DSH `0.2.2-rc.2` 及以上、Node `^22.19.0 || >=24`（`engines.dsh` 即兼容判定）。
+
+**方式 A（图形界面）**：设置 → 插件 → 「添加本地插件目录」，选择本插件目录，启用后无需重启。
+
+**方式 B（对 AI 说）**：让它用 `plugin_manager` 以 `install_bundle` 安装本目录的绝对路径。
+
+> 不要把插件手抄进 profile 的 `package.json` / `cordis.patch.yml`，也不要在 profile 目录里跑
+> `pnpm`：`@deepseek-ai/dsh-mcp-client` 由 DSH 安装本身提供，安装器会做正确的解析与登记。
+
+装好后：`mcp__faxin__*` 工具出现在工具列表，左下角出现「法」浮标（面板由
+`webserver/index-inject` 注入，Web 与桌面窗口都生效）。
 
 ## 首次登录
 1. 点左下角“法”→ 内嵌法信登录页用你自己的账号登录（密码只提交给 www.faxin.cn）；
@@ -36,6 +43,9 @@ dsh plugin --profile desktop add link:<本插件目录绝对路径>
 ## 开发与运行
 - 纯 Node（≥22）零外部运行时依赖；检索为带会话 Cookie 的 HTTP 调用。
 - 单元冒烟：`node examples/smoke.mjs`（离线）。
+- 宿主契约自检：`node examples/contract.mjs`（假 Cordis 上下文，校验路由与注入行）。
+- 真宿主集成自检：`node examples/integration.mjs`（要求在与 DSH 相同的 Electron Node 下运行，
+  见脚本头部说明；会真正拉起 MCP 子进程并断言 9 个工具注册成功）。
 - 目录：`index.mjs`（入口）· `lib/`（api/http/parse/cookie/gateway）· `server/mcp-server.mjs`（MCP stdio）· `panel/client.js`（面板）。
 
 ## 合规与致谢
