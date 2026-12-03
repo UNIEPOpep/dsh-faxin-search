@@ -54,7 +54,7 @@ assert.equal(typeof mod.apply, "function", "入口应导出 apply(ctx)");
 
 mod.apply(ctx);
 // apply 必须是同步完成的：Cordis 会把 prototype-bearing 的普通函数返回值当构造器结果。
-assert.equal(routes.length, 6, "应注册 6 条路由");
+assert.equal(routes.length, 7, "应注册 7 条路由");
 
 const byPath = new Map(routes.map((r) => [r.path, r]));
 const expected = [
@@ -62,6 +62,7 @@ const expected = [
   ["/faxin/api/status", "exact"],
   ["/faxin/api/cookies", "exact"],
   ["/faxin/api/settings", "exact"],
+  ["/faxin/api/open-login", "exact"],
   ["/faxin/api/search", "exact"],
   ["/faxin/panel.js", "exact"],
 ];
@@ -93,4 +94,4 @@ assert.equal(mcpMounts.length, 0, "缺包时不应调用 ctx.plugin");
 assert.equal(warnings.length, 1, "缺包时应告警一次");
 assert.ok(warnings[0].includes("dsh-mcp-client"), "告警应说明缺的是哪个包");
 
-console.log("contract: 6 条路由 / 1 行注入 / 无 tapIndex / 缺包只告警 —— 通过");
+console.log("contract: 7 条路由 / 1 行注入 / 无 tapIndex / 缺包只告警 —— 通过");

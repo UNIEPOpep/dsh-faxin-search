@@ -19,8 +19,9 @@
     // 浮标必须自己 position:fixed。早先把定位写在 .fxp-root 上，而 .fxp-root
     // 从未被任何节点使用 —— 按钮落进 body 的普通文档流，把整页撑高、顶栏错位。
     // 这里同时给出定位与层级，且不依赖父容器。
-    ".fxp-btn{position:fixed;left:12px;bottom:12px;z-index:2147483000;width:46px;height:46px;border-radius:50%;border:1px solid rgba(0,0,0,.12);cursor:pointer;background:linear-gradient(135deg,#1a3a6b,#2f6fbf);color:#fff;font-size:20px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);display:flex;align-items:center;justify-content:center;transition:transform .15s ease;font-family:inherit;line-height:1}",
+    ".fxp-btn{position:fixed;left:12px;bottom:96px;z-index:2147483000;width:46px;height:46px;border-radius:50%;border:1px solid rgba(0,0,0,.12);cursor:grab;background:linear-gradient(135deg,#1a3a6b,#2f6fbf);color:#fff;font-size:20px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);display:flex;align-items:center;justify-content:center;transition:transform .15s ease;font-family:inherit;line-height:1;touch-action:none;user-select:none;-webkit-user-select:none}",
     ".fxp-btn:hover{transform:scale(1.06)}",
+    ".fxp-btn.fxp-dragging{transform:none;transition:none;cursor:grabbing}",
     // 弹层：inset:0 + fixed，不参与文档流，打开时也不推高页面。
     ".fxp-modal{position:fixed;inset:0;z-index:2147483100;background:rgba(10,18,32,.45);display:flex;align-items:center;justify-content:center;backdrop-filter:blur(2px)}",
     ".fxp-card{width:min(960px,94vw);height:min(720px,92vh);background:#fff;border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden;color-scheme:light}",
@@ -72,6 +73,101 @@
     return data;
   }
 
+  /**
+   * 让一个 fixed 定位的元素可以被拖动，并把位置记进 localStorage。
+   *
+   * state.moved 会在「刚拖完」那次 pointerup 置 true —— 浏览器随后还会补发一次
+   * click，调用方据此把这次 click 吞掉，免得拖动顺手触发元素本身的点击动作。
+   * 位置一律夹在视口内（含窗口缩放），拖动距离 < 4px 视为点击。
+   */
+  function makeDraggable(node, state, storageKey) {
+    var MARGIN = 4;
+    var THRESHOLD = 4;
+
+    function clamp(x, y) {
+      var w = node.offsetWidth || 46;
+      var h = node.offsetHeight || 46;
+      var maxX = Math.max(MARGIN, window.innerWidth - w - MARGIN);
+      var maxY = Math.max(MARGIN, window.innerHeight - h - MARGIN);
+      return {
+        x: Math.min(Math.max(MARGIN, x), maxX),
+        y: Math.min(Math.max(MARGIN, y), maxY),
+      };
+    }
+
+    function place(x, y) {
+      var p = clamp(x, y);
+      node.style.left = p.x + "px";
+      node.style.top = p.y + "px";
+      node.style.right = "auto";
+      node.style.bottom = "auto";
+      return p;
+    }
+
+    // 恢复上次位置
+    try {
+      var saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+      if (saved && typeof saved.x === "number" && typeof saved.y === "number") {
+        place(saved.x, saved.y);
+      }
+    } catch (e) {}
+
+    var dragging = false;
+    var startX = 0;
+    var startY = 0;
+    var originX = 0;
+    var originY = 0;
+
+    node.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== 0) return;
+      var r = node.getBoundingClientRect();
+      dragging = true;
+      state.moved = false;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      originX = r.left;
+      originY = r.top;
+      try { node.setPointerCapture(ev.pointerId); } catch (e) {}
+    });
+
+    node.addEventListener("pointermove", function (ev) {
+      if (!dragging) return;
+      var dx = ev.clientX - startX;
+      var dy = ev.clientY - startY;
+      if (!state.moved && Math.abs(dx) + Math.abs(dy) < THRESHOLD) return;
+      state.moved = true;
+      node.classList.add("fxp-dragging");
+      place(originX + dx, originY + dy);
+    });
+
+    function endDrag(ev) {
+      if (!dragging) return;
+      dragging = false;
+      node.classList.remove("fxp-dragging");
+      try { node.releasePointerCapture(ev.pointerId); } catch (e) {}
+      if (!state.moved) return;
+      var r = node.getBoundingClientRect();
+      var p = place(r.left, r.top);
+      try { localStorage.setItem(storageKey, JSON.stringify(p)); } catch (e) {}
+    }
+
+    node.addEventListener("pointerup", endDrag);
+    node.addEventListener("pointercancel", function (ev) {
+      // 取消（例如触控被系统接管）不回写位置，但要清掉拖动状态
+      if (!dragging) return;
+      dragging = false;
+      node.classList.remove("fxp-dragging");
+      try { node.releasePointerCapture(ev.pointerId); } catch (e) {}
+      state.moved = false;
+    });
+
+    window.addEventListener("resize", function () {
+      var r = node.getBoundingClientRect();
+      if (!r.width) return;
+      place(r.left, r.top);
+    });
+  }
+
   // —— 弹层骨架 ——
   var modal = el("div", "fxp-modal fxp-hide");
   var card = el("div", "fxp-card");
@@ -102,7 +198,7 @@
     "请用“外部浏览器登录 → 粘贴 Cookie”兜底。"));
 
   var frameRow = el("div", "fxp-row");
-  var openBtn = el("button", "fxp-btn2 ghost", "放大登录页");
+  var openBtn = el("button", "fxp-btn2 ghost", "在系统浏览器打开登录页");
   frameRow.appendChild(openBtn);
 
   var frame = el("iframe", "fxp-frame");
@@ -111,33 +207,31 @@
   loginPane.appendChild(frameRow);
   loginPane.appendChild(frame);
 
-  // 「新窗口打开」在 DSH 桌面端必然无反应：页面在 dsh-app://app，主进程的
-  // setWindowOpenHandler 只对 http/https 调 shell.openExternal，其余一律 deny，
-  // 且窗口无法被脚本创建。所以这里改成「原地放大」：把同一个 iframe 铺满视口，
-  // 登录表单、验证码、滑块全都照常可用，两种宿主下都成立。
-  var frameZoomed = false;
-  openBtn.addEventListener("click", function () {
-    frameZoomed = !frameZoomed;
-    if (frameZoomed) {
-      frame.style.position = "fixed";
-      frame.style.inset = "48px 24px 24px";
-      frame.style.width = "auto";
-      frame.style.height = "auto";
-      frame.style.zIndex = "2147483200";
-      frame.style.background = "#fff";
-      frame.style.borderRadius = "12px";
-      frame.style.boxShadow = "0 24px 80px rgba(0,0,0,.45)";
-      openBtn.textContent = "还原登录页大小";
-    } else {
-      frame.style.position = "";
-      frame.style.inset = "";
-      frame.style.width = "100%";
-      frame.style.height = "480px";
-      frame.style.zIndex = "";
-      frame.style.background = "";
-      frame.style.borderRadius = "";
-      frame.style.boxShadow = "";
-      openBtn.textContent = "放大登录页";
+  // 早先这里是「放大登录页」：把 iframe 改成 position:fixed 铺满视口。
+  // 实际用不了 —— .fxp-modal 上有 backdrop-filter，它会让该元素成为 fixed
+  // 后代的包含块，iframe 于是相对卡片定位，再被 .fxp-card 的 overflow:hidden
+  // 裁掉，放大后整片空白。改成让宿主用系统浏览器打开真实登录页。
+  var openMsg = el("div", "fxp-muted", "");
+  loginPane.appendChild(openMsg);
+  openBtn.addEventListener("click", async function () {
+    openBtn.disabled = true;
+    openMsg.className = "fxp-muted";
+    openMsg.textContent = "正在唤起系统浏览器…";
+    try {
+      var r = await getJSON(API + "/open-login", { method: "POST" });
+      if (r && r.ok) {
+        openMsg.className = "fxp-ok";
+        openMsg.textContent = "已在系统浏览器打开 " + r.url +
+          "。登录后请复制 Cookie 粘贴到下方「兜底」框导入 —— 系统浏览器的会话不会自动同步到本插件。";
+      } else {
+        openMsg.className = "fxp-err";
+        openMsg.textContent = "打开失败：" + ((r && r.error) || "未知错误");
+      }
+    } catch (err) {
+      openMsg.className = "fxp-err";
+      openMsg.textContent = "打开失败：" + ((err && err.message) || err);
+    } finally {
+      openBtn.disabled = false;
     }
   });
 
@@ -466,8 +560,15 @@
   }
 
   var launcher = el("button", "fxp-btn", "法");
-  launcher.title = "法信检索 · 登录与检索面板";
+  launcher.title = "法信检索 · 登录与检索面板（可拖动）";
+  // 浮标可拖动，位置记在 localStorage；拖完补发的那次 click 要吃掉，
+  // 否则一拖就顺手把面板弹出来。
+  var launcherDrag = { moved: false };
   launcher.addEventListener("click", function () {
+    if (launcherDrag.moved) {
+      launcherDrag.moved = false;
+      return;
+    }
     modal.classList.remove("fxp-hide");
     try { localStorage.setItem(LS, "1"); } catch (e) {}
     refreshStatus(true);
@@ -475,6 +576,7 @@
     frame.src = GW + "/login.aspx?t=" + Date.now();
   });
   document.body.appendChild(launcher);
+  makeDraggable(launcher, launcherDrag, "faxin-launcher-pos");
 
   // 轮询状态（后台静默）
   setInterval(function () { refreshStatus(false); }, 20000);

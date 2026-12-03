@@ -85,7 +85,7 @@ while (Date.now() < deadline && registered.length < 9) {
   await new Promise((r) => setTimeout(r, 250));
 }
 
-assert.equal(routes.length, 6, "路由应全部注册");
+assert.equal(routes.length, 7, "路由应全部注册");
 assert.deepEqual(
   routes.map((r) => `${r.kind}:${r.path}`),
   [
@@ -93,6 +93,7 @@ assert.deepEqual(
     "exact:/faxin/api/status",
     "exact:/faxin/api/cookies",
     "exact:/faxin/api/settings",
+    "exact:/faxin/api/open-login",
     "exact:/faxin/api/search",
     "exact:/faxin/panel.js",
   ],
@@ -125,7 +126,7 @@ for (const def of registered) {
   assert.equal(typeof def.output.render, "function", `${def.name} 缺少 output.render`);
 }
 
-console.log("integration: 6 条路由 / 9 个工具 / 无告警 —— 通过");
+console.log("integration: 7 条路由 / 9 个工具 / 无告警 —— 通过");
 
 // MCP 子进程会撑住事件循环，显式退出。
 process.exit(0);

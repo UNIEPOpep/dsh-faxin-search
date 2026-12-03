@@ -67,6 +67,48 @@ function errText(err) {
   return (err && err.message) || String(err);
 }
 
+/**
+ * 用系统默认浏览器打开登录页。
+ *
+ * 面板按钮里不能直接用 window.open —— 桌面窗口的页面在 dsh-app://app，主进程
+ * 的 setWindowOpenHandler 只放行 http/https 的 shell.openExternal，其余一律 deny。
+ * 所以把「打开浏览器」这件事放到宿主侧做：宿主随 DSH 跑，能拿到系统能力。
+ *
+ * 依次尝试 Electron 的 shell.openExternal（桌面端最正规），失败再退回各平台
+ * 的系统打开命令。URL 由服务端自己拼，不接受客户端传入地址。
+ */
+async function openInSystemBrowser(url) {
+  if (process.versions && process.versions.electron) {
+    try {
+      const { shell } = await import("electron");
+      if (shell && typeof shell.openExternal === "function") {
+        await shell.openExternal(url);
+        return { via: "electron" };
+      }
+    } catch {
+      /* Electron API 不可用，退回系统命令 */
+    }
+  }
+  const { spawn } = await import("node:child_process");
+  const platform = process.platform;
+  let cmd;
+  let args;
+  if (platform === "win32") {
+    // rundll32 不经过 cmd 解析，URL 里的 & ? 不会被吃掉
+    cmd = "rundll32";
+    args = ["url.dll,FileProtocolHandler", url];
+  } else if (platform === "darwin") {
+    cmd = "open";
+    args = [url];
+  } else {
+    cmd = "xdg-open";
+    args = [url];
+  }
+  const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
+  child.unref();
+  return { via: platform };
+}
+
 export function apply(ctx) {
   const disposers = [];
   const jar = new CookieJar(undefined, { logger: ctx.logger });
@@ -197,6 +239,28 @@ export function apply(ctx) {
             return;
           }
           json(res, 405, { ok: false, error: `method ${method} not allowed` });
+        } catch (err) {
+          json(res, 500, { ok: false, error: errText(err) });
+        }
+      },
+    }),
+  );
+
+  disposers.push(
+    ctx.webServer.register({
+      kind: "exact",
+      path: `${API_PREFIX}/open-login`,
+      handler: async (req, res) => {
+        try {
+          const method = String(req.method || "GET").toUpperCase();
+          if (method !== "POST") {
+            json(res, 405, { ok: false, error: `method ${method} not allowed` });
+            return;
+          }
+          // 地址由宿主自己拼，不接受客户端传入，避免变成一个任意 URL 打开器
+          const url = baseUrl() + "/login.aspx";
+          const r = await openInSystemBrowser(url);
+          json(res, 200, { ok: true, url, via: r.via });
         } catch (err) {
           json(res, 500, { ok: false, error: errText(err) });
         }
