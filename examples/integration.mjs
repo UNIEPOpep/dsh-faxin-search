@@ -24,8 +24,10 @@ function findResources() {
     candidates.push(process.resourcesPath);
   }
   if (process.env.DSH_INSTALL_DIR) candidates.push(process.env.DSH_INSTALL_DIR);
-  candidates.push(path.join("D:", "Program Files (x86)", "DeepSeek Harness", "resources"));
-  candidates.push(path.join("C:", "Program Files", "DeepSeek Harness", "resources"));
+  // path.join("D:", "x") 在 Windows 上得到的是 "D:x"（盘符相对路径），
+  // 不是 "D:\x"。必须自己拼上分隔符，否则默认探测永远落空。
+  candidates.push("D:\\Program Files (x86)\\DeepSeek Harness\\resources");
+  candidates.push("C:\\Program Files\\DeepSeek Harness\\resources");
   for (const dir of candidates) {
     const entry = path.join(dir, "app.asar", "dsh", "node_modules");
     if (fs.existsSync(entry)) return { resources: dir, modules: entry };
@@ -83,13 +85,14 @@ while (Date.now() < deadline && registered.length < 9) {
   await new Promise((r) => setTimeout(r, 250));
 }
 
-assert.equal(routes.length, 5, "路由应全部注册");
+assert.equal(routes.length, 6, "路由应全部注册");
 assert.deepEqual(
   routes.map((r) => `${r.kind}:${r.path}`),
   [
     "prefix:/faxin-gw",
     "exact:/faxin/api/status",
     "exact:/faxin/api/cookies",
+    "exact:/faxin/api/settings",
     "exact:/faxin/api/search",
     "exact:/faxin/panel.js",
   ],
@@ -122,7 +125,7 @@ for (const def of registered) {
   assert.equal(typeof def.output.render, "function", `${def.name} 缺少 output.render`);
 }
 
-console.log("integration: 5 条路由 / 9 个工具 / 无告警 —— 通过");
+console.log("integration: 6 条路由 / 9 个工具 / 无告警 —— 通过");
 
 // MCP 子进程会撑住事件循环，显式退出。
 process.exit(0);

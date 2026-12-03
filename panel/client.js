@@ -16,9 +16,12 @@
   var LS = "faxin-panel-open";
 
   var css = [
-    ".fxp-root{position:fixed;left:12px;bottom:12px;z-index:2147483000;font-family:inherit;color:#1f2733}",
-    ".fxp-btn{width:46px;height:46px;border-radius:50%;border:1px solid rgba(0,0,0,.12);cursor:pointer;background:linear-gradient(135deg,#1a3a6b,#2f6fbf);color:#fff;font-size:20px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);display:flex;align-items:center;justify-content:center;transition:transform .15s ease}",
+    // 浮标必须自己 position:fixed。早先把定位写在 .fxp-root 上，而 .fxp-root
+    // 从未被任何节点使用 —— 按钮落进 body 的普通文档流，把整页撑高、顶栏错位。
+    // 这里同时给出定位与层级，且不依赖父容器。
+    ".fxp-btn{position:fixed;left:12px;bottom:12px;z-index:2147483000;width:46px;height:46px;border-radius:50%;border:1px solid rgba(0,0,0,.12);cursor:pointer;background:linear-gradient(135deg,#1a3a6b,#2f6fbf);color:#fff;font-size:20px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);display:flex;align-items:center;justify-content:center;transition:transform .15s ease;font-family:inherit;line-height:1}",
     ".fxp-btn:hover{transform:scale(1.06)}",
+    // 弹层：inset:0 + fixed，不参与文档流，打开时也不推高页面。
     ".fxp-modal{position:fixed;inset:0;z-index:2147483100;background:rgba(10,18,32,.45);display:flex;align-items:center;justify-content:center;backdrop-filter:blur(2px)}",
     ".fxp-card{width:min(960px,94vw);height:min(720px,92vh);background:#fff;border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden;color-scheme:light}",
     ".fxp-head{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid #e6ebf2;background:#f7f9fc}",
@@ -45,7 +48,11 @@
     ".fxp-item .t{font-weight:600;color:#173a6b}",
     ".fxp-muted{font-size:12px;color:#7b8aa0}",
     ".fxp-note{font-size:12px;color:#7b8aa0;margin:6px 0;line-height:1.5}",
-    ".fxp-hide{display:none}",
+    ".fxp-hide{display:none!important}",
+    // 镜像站区块
+    ".fxp-sect{border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin:12px 0;background:#fbfcfe}",
+    ".fxp-sect>.h{font-size:13px;font-weight:600;color:#1a3a6b;margin-bottom:6px}",
+    ".fxp-ok{color:#1f7a4d}.fxp-err{color:#b03a2e}",
   ].join("\n");
 
   var style = document.createElement("style");
@@ -95,8 +102,7 @@
     "请用“外部浏览器登录 → 粘贴 Cookie”兜底。"));
 
   var frameRow = el("div", "fxp-row");
-  var openBtn = el("button", "fxp-btn2 ghost", "新窗口打开登录页");
-  openBtn.addEventListener("click", function () { window.open(GW + "/login.aspx", "_blank"); });
+  var openBtn = el("button", "fxp-btn2 ghost", "放大登录页");
   frameRow.appendChild(openBtn);
 
   var frame = el("iframe", "fxp-frame");
@@ -105,17 +111,141 @@
   loginPane.appendChild(frameRow);
   loginPane.appendChild(frame);
 
+  // 「新窗口打开」在 DSH 桌面端必然无反应：页面在 dsh-app://app，主进程的
+  // setWindowOpenHandler 只对 http/https 调 shell.openExternal，其余一律 deny，
+  // 且窗口无法被脚本创建。所以这里改成「原地放大」：把同一个 iframe 铺满视口，
+  // 登录表单、验证码、滑块全都照常可用，两种宿主下都成立。
+  var frameZoomed = false;
+  openBtn.addEventListener("click", function () {
+    frameZoomed = !frameZoomed;
+    if (frameZoomed) {
+      frame.style.position = "fixed";
+      frame.style.inset = "48px 24px 24px";
+      frame.style.width = "auto";
+      frame.style.height = "auto";
+      frame.style.zIndex = "2147483200";
+      frame.style.background = "#fff";
+      frame.style.borderRadius = "12px";
+      frame.style.boxShadow = "0 24px 80px rgba(0,0,0,.45)";
+      openBtn.textContent = "还原登录页大小";
+    } else {
+      frame.style.position = "";
+      frame.style.inset = "";
+      frame.style.width = "100%";
+      frame.style.height = "480px";
+      frame.style.zIndex = "";
+      frame.style.background = "";
+      frame.style.borderRadius = "";
+      frame.style.boxShadow = "";
+      openBtn.textContent = "放大登录页";
+    }
+  });
+
   var verifyRow = el("div", "fxp-row");
   var verifyBtn = el("button", "fxp-btn2", "我已登录，验证会话");
-  verifyBtn.addEventListener("click", function () { refreshStatus(true); });
+  // 这个按钮早先「没反应」有两个原因：一是它只更新顶栏那个小圆点，而圆点文字
+  // 往往和点击前一模一样（已登录时尤其如此），看不出任何变化；二是请求失败时
+  // 的 reject 被静默吞掉。这里改成原地给出「验证中 → 结果」的文字反馈。
+  var verifyMsg = el("span", "fxp-muted", "");
+  verifyBtn.addEventListener("click", async function () {
+    verifyBtn.disabled = true;
+    verifyMsg.className = "fxp-muted";
+    verifyMsg.textContent = "验证中…";
+    try {
+      var r = await getJSON(API + "/status?force=1");
+      await refreshStatus(false);
+      if (r && r.ok) {
+        verifyMsg.className = "fxp-ok";
+        verifyMsg.textContent = "会话有效（" + (r.liveCount || 0) + " 条 cookie）";
+      } else {
+        verifyMsg.className = "fxp-err";
+        verifyMsg.textContent = "未登录：" + ((r && r.diag) || "未知原因");
+      }
+    } catch (err) {
+      verifyMsg.className = "fxp-err";
+      verifyMsg.textContent = "验证请求失败：" + ((err && err.message) || err);
+    } finally {
+      verifyBtn.disabled = false;
+    }
+  });
   var clearBtn = el("button", "fxp-btn2 warn", "清除本地会话");
   clearBtn.addEventListener("click", async function () {
     await getJSON(API + "/cookies", { method: "DELETE" });
     await refreshStatus(true);
+    verifyMsg.className = "fxp-muted";
+    verifyMsg.textContent = "已清除本地会话 Cookie";
   });
   verifyRow.appendChild(verifyBtn);
   verifyRow.appendChild(clearBtn);
   loginPane.appendChild(verifyRow);
+  loginPane.appendChild(verifyMsg);
+
+  // —— 镜像站设置 ——
+  var mirrorSect = el("div", "fxp-sect");
+  mirrorSect.appendChild(el("div", "h", "上游站点（镜像站）"));
+  mirrorSect.appendChild(el("div", "fxp-note",
+    "留空则走官方 https://www.faxin.cn。填写镜像站地址后，登录网关与全部检索请求都改走它；" +
+    "保存后立即生效，不必重启 DSH。"));
+  var mirrorRow = el("div", "fxp-row");
+  var mirrorInput = el("input", "fxp-input");
+  mirrorInput.type = "text";
+  mirrorInput.placeholder = "例如 https://faxin.example.com 或 http://10.0.0.5:8080";
+  var mirrorSave = el("button", "fxp-btn2", "保存");
+  var mirrorReset = el("button", "fxp-btn2 ghost", "恢复官方");
+  mirrorRow.appendChild(mirrorInput);
+  mirrorRow.appendChild(mirrorSave);
+  mirrorRow.appendChild(mirrorReset);
+  mirrorSect.appendChild(mirrorRow);
+  var mirrorMsg = el("div", "fxp-muted", "");
+  mirrorSect.appendChild(mirrorMsg);
+  loginPane.appendChild(mirrorSect);
+
+  async function loadSettings() {
+    try {
+      var s = await getJSON(API + "/settings");
+      mirrorInput.value = (s && s.configured) || "";
+      mirrorMsg.className = "fxp-muted";
+      mirrorMsg.textContent = "当前生效：" + ((s && s.effective) || "?") +
+        ((s && s.fromEnv) ? "（由环境变量 FAXIN_BASE_URL 指定，面板改不动）" : "");
+      if (s && s.fromEnv) {
+        mirrorInput.disabled = true;
+        mirrorSave.disabled = true;
+        mirrorReset.disabled = true;
+      }
+    } catch (err) {
+      mirrorMsg.className = "fxp-err";
+      mirrorMsg.textContent = "读取设置失败：" + ((err && err.message) || err);
+    }
+  }
+
+  async function saveMirror(value) {
+    mirrorMsg.className = "fxp-muted";
+    mirrorMsg.textContent = "保存中…";
+    try {
+      var r = await getJSON(API + "/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ baseUrl: value }),
+      });
+      if (r && r.ok) {
+        mirrorMsg.className = "fxp-ok";
+        mirrorMsg.textContent = "已保存，当前生效：" + r.effective;
+        mirrorInput.value = r.configured || "";
+        // 网关地址变了，登录页要跟着重载，否则还是旧站点
+        frame.src = GW + "/login.aspx?t=" + Date.now();
+        await refreshStatus(true);
+      } else {
+        mirrorMsg.className = "fxp-err";
+        mirrorMsg.textContent = "保存失败：" + ((r && r.error) || "未知错误");
+      }
+    } catch (err) {
+      mirrorMsg.className = "fxp-err";
+      mirrorMsg.textContent = "保存请求失败：" + ((err && err.message) || err);
+    }
+  }
+
+  mirrorSave.addEventListener("click", function () { saveMirror(mirrorInput.value.trim()); });
+  mirrorReset.addEventListener("click", function () { saveMirror(""); });
 
   loginPane.appendChild(el("div", "fxp-note",
     "兜底（推荐先试上方嵌入页）：用普通浏览器登录 https://www.faxin.cn 后，" +
@@ -317,15 +447,21 @@
 
   // 状态轮询
   async function refreshStatus(force) {
-    var r = await getJSON(API + "/status" + (force ? "?force=1" : ""));
     var dot = statusEl.querySelector(".fxp-dot");
     var label = statusEl.lastChild;
-    if (r.ok) {
-      dot.className = "fxp-dot ok";
-      label.textContent = "已登录 · " + (r.liveCount || 0) + " cookie";
-    } else {
+    try {
+      var r = await getJSON(API + "/status" + (force ? "?force=1" : ""));
+      if (r && r.ok) {
+        dot.className = "fxp-dot ok";
+        label.textContent = "已登录 · " + (r.liveCount || 0) + " cookie";
+      } else {
+        dot.className = "fxp-dot bad";
+        label.textContent = "未登录（" + ((r && r.diag) || "?") + "）";
+      }
+    } catch (err) {
+      // 早期版本这里不接 reject：插件没加载好时控制台静默报错，面板一直显示「检测中…」
       dot.className = "fxp-dot bad";
-      label.textContent = "未登录（" + (r.diag || "?") + "）";
+      label.textContent = "状态不可用（" + ((err && err.message) || err) + "）";
     }
   }
 
@@ -335,29 +471,10 @@
     modal.classList.remove("fxp-hide");
     try { localStorage.setItem(LS, "1"); } catch (e) {}
     refreshStatus(true);
-    frame.src = GW + "/login.aspx";
+    loadSettings();
+    frame.src = GW + "/login.aspx?t=" + Date.now();
   });
   document.body.appendChild(launcher);
-
-  // 兜底：无论上面哪里出问题，都再补一个可点入口（右上角红点，仅脚本早期失败时可能不出现）
-  try {
-    var alt = el("button", "fxp-btn", "法信");
-    alt.title = "打开法信检索面板";
-    alt.style.position = "fixed";
-    alt.style.top = "12px";
-    alt.style.right = "12px";
-    alt.style.width = "auto";
-    alt.style.height = "auto";
-    alt.style.borderRadius = "18px";
-    alt.style.padding = "8px 14px";
-    alt.style.fontSize = "13px";
-    alt.style.background = "#b03a2e";
-    alt.addEventListener("click", function () {
-      modal.classList.remove("fxp-hide");
-      refreshStatus(true);
-    });
-    document.body.appendChild(alt);
-  } catch (e) {}
 
   // 轮询状态（后台静默）
   setInterval(function () { refreshStatus(false); }, 20000);

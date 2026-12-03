@@ -22,6 +22,11 @@ import {
   PANEL_PATH,
   PLUGIN_NAME,
   PLUGIN_VERSION,
+  DEFAULT_BASE_URL,
+  baseUrl,
+  configuredBaseUrl,
+  normalizeBaseUrl,
+  writeSettings,
   childEnv,
   serverEntry,
 } from "./lib/config.mjs";
@@ -128,6 +133,67 @@ export function apply(ctx) {
             }
             const r = api.importCookies(String(parsed.cookie_header || ""));
             json(res, r.ok ? 200 : 400, r);
+            return;
+          }
+          json(res, 405, { ok: false, error: `method ${method} not allowed` });
+        } catch (err) {
+          json(res, 500, { ok: false, error: errText(err) });
+        }
+      },
+    }),
+  );
+
+  disposers.push(
+    ctx.webServer.register({
+      kind: "exact",
+      path: `${API_PREFIX}/settings`,
+      handler: async (req, res) => {
+        try {
+          const method = String(req.method || "GET").toUpperCase();
+          const envPinned = normalizeBaseUrl(process.env.FAXIN_BASE_URL) || "";
+          if (method === "GET") {
+            json(res, 200, {
+              ok: true,
+              effective: baseUrl(),
+              configured: configuredBaseUrl(),
+              fromEnv: !!envPinned,
+              defaultBase: DEFAULT_BASE_URL,
+            });
+            return;
+          }
+          if (method === "POST") {
+            if (envPinned) {
+              json(res, 409, {
+                ok: false,
+                error: "上游地址已被环境变量 FAXIN_BASE_URL 固定为 " + envPinned + "，面板无法修改",
+              });
+              return;
+            }
+            const body = await readBody(req);
+            let parsed = {};
+            try {
+              parsed = JSON.parse(body || "{}");
+            } catch {
+              json(res, 400, { ok: false, error: "JSON 解析失败" });
+              return;
+            }
+            const raw = String(parsed.baseUrl == null ? "" : parsed.baseUrl).trim();
+            // 空字符串表示「恢复官方站点」
+            const normalized = raw ? normalizeBaseUrl(raw) : "";
+            if (raw && !normalized) {
+              json(res, 400, { ok: false, error: "地址无效：" + raw });
+              return;
+            }
+            writeSettings({ baseUrl: normalized });
+            // 换站后旧会话必然失效，顺手把登录态缓存清掉，免得面板继续显示「已登录」
+            api.resetLoginCache?.();
+            json(res, 200, {
+              ok: true,
+              effective: baseUrl(),
+              configured: configuredBaseUrl(),
+              fromEnv: false,
+              defaultBase: DEFAULT_BASE_URL,
+            });
             return;
           }
           json(res, 405, { ok: false, error: `method ${method} not allowed` });
